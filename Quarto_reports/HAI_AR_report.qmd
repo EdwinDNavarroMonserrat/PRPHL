@@ -1,0 +1,1005 @@
+---
+title: "Vigilancia Genómica de Infecciones Asociadas al Cuidado de la Salud y Resistencia Antimicrobiana (HAI/AR)"
+subtitle: "Caracterización molecular, contexto genómico e investigación de conglomerados"
+author: "Edwin Navarro Monserrat, PhD"
+date: today
+
+format:
+  html:
+    toc: true
+    toc-title: "![](logo_dept_salud.png){height=100px}"
+    toc-location: left
+    number-sections: true
+    embed-resources: true
+    page-layout: full
+
+  pdf:
+    toc: true
+    number-sections: true
+
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+source("~/Analisis_bioinformaticos/Scripts/R_scripts/HAI_workflow_parser.R")
+```
+
+## Introducción
+
+Las Infecciones Asociadas al Cuidado de la Salud y la Resistencia Antimicrobiana (HAI/AR) representan un reto importante para la vigilancia epidemiológica y la prevención y control de infecciones.
+
+La integración de datos genómicos y epidemiológicos permite caracterizar aislamientos bacterianos, identificar determinantes de resistencia antimicrobiana, establecer relaciones genómicas entre aislamientos y evaluar conglomerados de interés epidemiológico.
+
+Los resultados presentados a continuación corresponden a los aislamientos de ***Enterobacter hormaechei*** incluidos en la vigilancia genómica de HAI/AR. Se integraron los resultados de caracterización molecular y resistencia antimicrobiana con el contexto genómico obtenido mediante cgMLST y, para los conglomerados seleccionados, análisis de alta resolución basado en SNPs.
+
+## Flujo de trabajo bioinformático
+
+| Etapa / herramienta | Función en el análisis | Resultados utilizados en este reporte |
+|--------------|----------------------------|------------------------------|
+| **fastp / Shovill** | Control de calidad y procesamiento de las lecturas de secuenciación, seguido del ensamblaje *de novo* del genoma. | Generación de ensamblajes de calidad para los análisis genómicos posteriores. |
+| **PHoeNIx** | Caracterización genómica de los aislamientos, incluyendo control de calidad, identificación taxonómica, tipificación molecular y detección de determinantes de resistencia antimicrobiana. | Estado de QC de los aislamientos, identificación de especie, **MLST** y determinantes de resistencia antimicrobiana, incluyendo genes de resistencia prioritarios. |
+| **CorGE+** | Comparación de los aislamientos mediante **cgMLST** para establecer su contexto genómico e identificar agrupamientos que ameriten análisis de mayor resolución. | Asignación de aislamientos a **grupos HC15 y HC20** y definición de conglomerados seleccionados para investigación genómica de alta resolución. |
+| **PoODLE** | Análisis de alta resolución de los conglomerados seleccionados mediante comparación de SNPs, filtrado de recombinación y reconstrucción filogenética. | **Distancias pareadas de SNPs filtradas por recombinación**, relaciones genómicas entre aislamientos y **filogenias de los conglomerados**, integradas con fecha de colección, municipio e institución. |
+
+La información generada en las distintas etapas se interpreta de manera complementaria. PHoeNIx proporciona la caracterización individual de los aislamientos; CorGE+ establece el contexto genómico y permite identificar agrupamientos de interés a traves de cgMLST; y PoODLE proporciona una resolución genómica mayor para investigar las relaciones entre aislamientos dentro de estos conglomerados. Las relaciones genómicas identificadas se evalúan posteriormente junto con la información epidemiológica disponible.
+
+
+::: callout-tip
+Las figuras en este documento pueden abrirse en una pestaña nueva y/o descargarse utilizando las opciones disponibles al hacer clic derecho sobre ellas.
+:::
+
+
+## Resumen de los aislamientos
+
+```{r}
+#| label: tbl-isolates
+#| tbl-cap: "Resumen de los aislamientos incluidos en el análisis."
+
+# Integrar metadata de CorGE+ con resultados de PHoeNIx
+isolates <- corge_metadata %>%
+  left_join(
+    phoenix_isolates %>%
+      select(sample, qc, organism, mlst),
+    by = "sample"
+  ) %>%
+  mutate(
+    collection_date = lubridate::mdy(collection_date)
+  )
+
+# Validate expanded CorGE+ metadata before building the report.
+stopifnot(all(c("isolation_source", "hospital_municipality") %in% names(isolates)))
+
+# Tabla interactiva
+isolates %>%
+  select(
+    sample,
+    collection_date,
+    age,
+    sex,
+    source_city,
+    isolation_source,
+    submitter,
+    hospital_municipality,
+    mlst,
+    qc
+  ) %>%
+  arrange(collection_date) %>%
+  mutate(
+    collection_date = format(collection_date, "%m/%d/%Y")
+  ) %>%
+  DT::datatable(
+    rownames = FALSE,
+    filter = "top",
+    extensions = "Buttons",
+
+    colnames = c(
+      "Muestra",
+      "Fecha de colección",
+      "Edad",
+      "Sexo",
+      "Municipio del paciente",
+      "Tipo de muestra",
+      "Institución",
+      "Municipio de la institución",
+      "MLST",
+      "QC"
+    ),
+
+    options = list(
+      dom = "Blfrtip",
+      buttons = c("copy", "csv", "excel"),
+      pageLength = 15,
+      lengthMenu = c(10, 15, 25, 50),
+      scrollX = TRUE,
+      autoWidth = TRUE,
+
+      # Permite búsquedas utilizando expresiones regulares
+      search = list(
+        regex = TRUE
+      )
+    )
+  )
+```
+
+
+::: callout-tip
+Multiples queries se pueden buscar a la vez utilizando "|". Por ejemplo puedes buscar multiples muestras siguiendo el siguiente esquema 26-####|26-###.
+:::
+## Caracterización molecular y resistencia antimicrobiana
+
+### Tipificación molecular
+
+```{r}
+#| label: tbl-mlst
+#| tbl-cap: "Distribución de tipos de secuencia (MLST) entre los aislamientos analizados."
+
+mlst_summary <- isolates %>%
+  count(mlst, name = "n") %>%
+  mutate(
+    porcentaje = round(100 * n / sum(n), 1)
+  ) %>%
+  arrange(desc(n))
+
+mlst_summary %>%
+  DT::datatable(
+    rownames = FALSE,
+    colnames = c(
+      "Tipo de secuencia (ST)",
+      "Número de aislamientos",
+      "Porcentaje (%)"
+    ),
+    extensions = "Buttons",
+    options = list(
+      dom = "Blfrtip",
+      buttons = c("copy", "csv", "excel"),
+      pageLength = 15,
+      lengthMenu = c(10, 15, 25, 50),
+      autoWidth = TRUE,
+      scrollX = TRUE,
+      ordering = TRUE,
+      order = list()
+    )
+  )
+```
+
+### Determinantes de resistencia
+
+### Carbapenemasas de interés (Distribucion)
+
+```{r}
+#| label: tbl-priority-amr
+#| tbl-cap: "Carbapenemasas de interés detectadas entre los aislamientos analizados."
+
+priority_amr_summary <- phoenix_priority_amr %>%
+  semi_join(
+    isolates %>% select(sample),
+    by = "sample"
+  ) %>%
+  distinct(sample, priority_gene) %>%
+  count(priority_gene, name = "n") %>%
+  mutate(
+    porcentaje = round(100 * n / n_distinct(isolates$sample), 1)
+  ) %>%
+  arrange(desc(n), priority_gene)
+
+priority_amr_summary %>%
+  DT::datatable(
+    rownames = FALSE,
+    colnames = c(
+      "Carbapenemasa",
+      "Aislamientos",
+      "Porcentaje (%)"
+    ),
+    extensions = "Buttons",
+    options = list(
+      dom = "Blfrtip",
+      buttons = c("copy", "csv", "excel"),
+      pageLength = 15,
+      lengthMenu = c(10, 15, 25, 50),
+      autoWidth = TRUE,
+      scrollX = TRUE,
+      ordering = TRUE,
+      order = list()
+    )
+  )
+```
+
+### Carbapenemasas de interés (a nivel de aislado)
+
+```{r}
+#| label: tbl-priority-amr-isolates
+#| tbl-cap: "Carbapenemasas de interés identificadas por aislamiento."
+
+# Integrar carbapenemasas de interés por aislamiento
+priority_amr_by_isolate <- phoenix_priority_amr %>%
+  semi_join(
+    isolates %>% select(sample),
+    by = "sample"
+  ) %>%
+  distinct(sample, priority_gene) %>%
+  group_by(sample) %>%
+  summarise(
+    carbapenemases = paste(
+      sort(unique(priority_gene)),
+      collapse = ", "
+    ),
+    .groups = "drop"
+  ) %>%
+  right_join(
+    isolates %>% select(sample),
+    by = "sample"
+  ) %>%
+  mutate(
+    carbapenemases = tidyr::replace_na(
+      carbapenemases,
+      "No detectada"
+    )
+  ) %>%
+  arrange(sample)
+
+# Tabla interactiva
+priority_amr_by_isolate %>%
+  DT::datatable(
+    rownames = FALSE,
+    filter = "top",
+    extensions = "Buttons",
+
+    colnames = c(
+      "Muestra",
+      "Carbapenemasa(s) de interés"
+    ),
+
+    options = list(
+      dom = "Blfrtip",
+      buttons = c("copy", "csv", "excel"),
+      pageLength = 15,
+      lengthMenu = c(10, 15, 25, 50),
+      autoWidth = TRUE,
+      search = list(
+        regex = TRUE
+      )
+    )
+  )
+```
+
+## Contexto genómico
+
+### Agrupamiento mediante cgMLST (a nivel de aislado)
+
+```{r}
+#| label: tbl-cgmlst-groups
+#| tbl-cap: "Asignación de los aislamientos a grupos de contexto genómico mediante cgMLST."
+
+# Integrar las asignaciones HC15 y HC20 de CorGE+
+cgmlst_groups <- corge_hc15 %>%
+  select(
+    sample,
+    hc15_group = group_name,
+    hc15_n = group_length
+  ) %>%
+  left_join(
+    corge_hc20 %>%
+      select(
+        sample,
+        hc20_group = group_name,
+        hc20_n = group_length
+      ),
+    by = "sample"
+  ) %>%
+  left_join(
+    isolates %>%
+      select(sample, mlst),
+    by = "sample"
+  ) %>%
+  arrange(hc15_group, sample)
+
+# Tabla interactiva
+cgmlst_groups %>%
+  select(
+    sample,
+    mlst,
+    hc15_group,
+    hc15_n,
+    hc20_group,
+    hc20_n
+  ) %>%
+  DT::datatable(
+    rownames = FALSE,
+    filter = "top",
+    extensions = "Buttons",
+
+    colnames = c(
+      "Muestra",
+      "MLST",
+      "Grupo HC15",
+      "n (HC15)",
+      "Grupo HC20",
+      "n (HC20)"
+    ),
+
+    options = list(
+      dom = "Blfrtip",
+      buttons = c("copy", "csv", "excel"),
+      pageLength = 15,
+      lengthMenu = c(10, 15, 25, 50),
+      scrollX = TRUE,
+      autoWidth = TRUE,
+      search = list(
+        regex = TRUE
+      )
+    )
+  )
+```
+
+### Agrupamiento mediante cgMLST (distribución)
+
+```{r}
+#| label: tbl-cgmlst-summary
+#| tbl-cap: "Resumen de los grupos genómicos identificados mediante cgMLST."
+
+hc15_summary <- corge_hc15 %>%
+  distinct(group_name, group_length) %>%
+  transmute(
+    criterio = "HC15",
+    grupo = group_name,
+    aislamientos = group_length
+  )
+
+hc20_summary <- corge_hc20 %>%
+  distinct(group_name, group_length) %>%
+  transmute(
+    criterio = "HC20",
+    grupo = group_name,
+    aislamientos = group_length
+  )
+
+cgmlst_summary <- bind_rows(
+  hc15_summary,
+  hc20_summary
+) %>%
+  arrange(criterio, desc(aislamientos), grupo)
+
+cgmlst_summary %>%
+  DT::datatable(
+    rownames = FALSE,
+    colnames = c(
+      "Criterio",
+      "Grupo",
+      "Número de aislamientos"
+    ),
+    extensions = "Buttons",
+    options = list(
+      dom = "Blfrtip",
+      buttons = c("copy", "csv", "excel"),
+      pageLength = 15,
+      lengthMenu = c(10, 15, 25, 50),
+      autoWidth = TRUE,
+      scrollX = TRUE,
+      ordering = TRUE,
+      order = list()
+    )
+  )
+```
+
+### Distancias genómicas
+
+```{r}
+#| label: fig-gubbins-distances
+#| fig-cap: "Distancias pareadas de SNPs después del filtrado de recombinación mediante Gubbins."
+
+# ============================================================
+# Prepare Gubbins distance matrices
+# ============================================================
+
+prepare_gubbins_matrix <- function(dist_tbl) {
+  
+  # First column contains sample names
+  row_id_col <- names(dist_tbl)[1]
+  
+  dist_df <- as.data.frame(dist_tbl)
+  
+  row_ids <- dist_df[[row_id_col]]
+  
+  # Remove sample-name column
+  dist_df <- dist_df[, -1, drop = FALSE]
+  
+  rownames(dist_df) <- row_ids
+  
+  # Convert to numeric matrix
+  dist_matrix <- as.matrix(dist_df)
+  storage.mode(dist_matrix) <- "numeric"
+  
+  
+  # ----------------------------------------------------------
+  # Remove reference genome from isolate-to-isolate matrix
+  # ----------------------------------------------------------
+  
+  keep_rows <- rownames(dist_matrix) != "Reference"
+  keep_cols <- colnames(dist_matrix) != "Reference"
+  
+  dist_matrix <- dist_matrix[
+    keep_rows,
+    keep_cols,
+    drop = FALSE
+  ]
+  
+  dist_matrix
+}
+
+
+# ============================================================
+# Order clusters
+# ============================================================
+
+gubbins_matrices <- poodle_gubbins_distances %>%
+  arrange(cluster) %>%
+  mutate(
+    matrix = map(
+      distance_matrix,
+      prepare_gubbins_matrix
+    )
+  )
+
+
+# ============================================================
+# Build Plotly figure
+# ============================================================
+
+p <- plotly::plot_ly()
+
+
+for (i in seq_len(nrow(gubbins_matrices))) {
+  
+  cluster_name <- gubbins_matrices$cluster[i]
+  
+  mat <- gubbins_matrices$matrix[[i]]
+  
+  p <- p %>%
+    plotly::add_heatmap(
+      x = colnames(mat),
+      y = rownames(mat),
+      z = mat,
+      
+      name = cluster_name,
+      
+      visible = i == 1,
+      
+      hovertemplate = paste(
+        "Muestra 1: %{y}",
+        "<br>Muestra 2: %{x}",
+        "<br>Distancia SNP: %{z}",
+        "<extra></extra>"
+      ),
+      
+      showscale = TRUE
+    )
+}
+
+
+# ============================================================
+# Dropdown buttons
+# ============================================================
+
+cluster_names <- gubbins_matrices$cluster
+
+buttons <- map(
+  seq_along(cluster_names),
+  function(i) {
+    
+    visible <- rep(FALSE, length(cluster_names))
+    visible[i] <- TRUE
+    
+    list(
+      method = "update",
+      args = list(
+        list(
+          visible = visible
+        ),
+        list(
+          title = list(
+            text = paste(
+              "Conglomerado",
+              cluster_names[i]
+            )
+          )
+        )
+      ),
+      label = cluster_names[i]
+    )
+  }
+)
+
+
+# ============================================================
+# Final layout
+# ============================================================
+
+p <- p %>%
+  plotly::layout(
+    
+    height = 850,
+    
+    title = list(
+      text = paste(
+        "Cluster",
+        cluster_names[1]
+      )
+    ),
+    
+    updatemenus = list(
+      list(
+        type = "dropdown",
+        active = 0,
+        buttons = buttons,
+        x = 0,
+        y = 1.15,
+        xanchor = "left",
+        yanchor = "top"
+      )
+    ),
+    
+    xaxis = list(
+      title = "",
+      type = "category",
+      tickmode = "linear",
+      dtick = 1,
+      tickangle = 90,
+      tickfont = list(size = 10),
+      automargin = TRUE
+    ),
+    
+    yaxis = list(
+      title = "",
+      type = "category",
+      tickmode = "linear",
+      dtick = 1,
+      tickfont = list(size = 10),
+      autorange = "reversed",
+      automargin = TRUE
+    ),
+    
+    margin = list(
+      l = 100,
+      r = 40,
+      b = 120,
+      t = 100
+    )
+  )
+
+p
+```
+
+### Filogenia de los conglomerados
+
+Las relaciones filogenéticas entre los aislamientos de cada conglomerado se evaluaron utilizando las filogenias obtenidas después del filtrado de regiones de recombinación mediante Gubbins. Las hojas del árbol se presentan junto con la fecha de colección, tipo de muestra, región de procedencia, institución de procedencia, MLST y carbapenemasas de interés. Los colores de los puntos identifican las instituciones dentro del reporte; la referencia se muestra en rojo y los datos institucionales desconocidos en gris. La longitud de las ramas representa sustituciones por sitio.
+
+```{r}
+#| label: setup-gubbins-trees
+#| include: false
+
+# Read epidemiological fields directly from the organism-specific
+# CorGE+ metadata already imported by HAI_workflow_parser.R.
+required_tree_fields <- c("isolation_source", "hospital_municipality", "source_region")
+missing_tree_fields <- setdiff(required_tree_fields, names(isolates))
+if (length(missing_tree_fields)) {
+  stop("Actualice el TSV de metadata de CorGE+: ",
+       paste(missing_tree_fields, collapse = ", "))
+}
+
+clean_report_value <- function(x) {
+  dplyr::na_if(stringr::str_squish(as.character(x)), "")
+}
+
+report_tree_metadata <- isolates %>%
+  transmute(
+    label = as.character(sample),
+    Fecha = format(collection_date, "%m/%d/%Y"),
+    Muestra = str_to_sentence(clean_report_value(isolation_source)),
+    Region = clean_report_value(source_region),
+    Institucion = clean_report_value(submitter),
+    MLST = clean_report_value(mlst)
+  ) %>%
+  distinct()
+
+stopifnot(!anyDuplicated(report_tree_metadata$label))
+
+report_tree_metadata <- report_tree_metadata %>%
+  left_join(
+    priority_amr_by_isolate %>%
+      transmute(label = as.character(sample), Carbapenemasas = if_else(
+        sample %in% phoenix_amr_raw$sample, carbapenemases, NA_character_)) %>%
+      distinct(),
+    by = "label", relationship = "many-to-one"
+  ) %>%
+  mutate(across(-label, ~replace_na(.x, "Desconocido")))
+
+# One palette for all clusters in this report; no facility legend.
+report_facilities <- sort(unique(report_tree_metadata$Institucion))
+report_facilities <- setdiff(report_facilities, "Desconocido")
+report_facility_colors <- c(
+  setNames(if (length(report_facilities)) grDevices::hcl.colors(length(report_facilities), "Dark 2") else character(),
+           report_facilities),
+  "Desconocido" = "grey60", "Referencia" = "red3"
+)
+
+nice_scale_width <- function(tree_span, fraction = 0.30) {
+  if (!is.finite(tree_span) || tree_span <= 0) return(NA_real_)
+  target <- tree_span * fraction
+  magnitude <- 10^floor(log10(target))
+  max(c(1, 2, 5)[c(1, 2, 5) <= target / magnitude] * magnitude)
+}
+
+plot_gubbins_tree <- function(cluster_name) {
+  tree <- poodle_trees$tree[[match(cluster_name, poodle_trees$cluster)]]
+  annotations <- tibble(label = tree$tip.label) %>%
+    left_join(report_tree_metadata, by = "label") %>%
+    mutate(across(-label, ~replace_na(.x, "Desconocido")),
+           Facility_Color = if_else(label == "Reference", "Referencia", Institucion),
+           across(c(Fecha, Muestra, Region, Institucion, MLST, Carbapenemasas),
+                  ~if_else(label == "Reference", "—", .x)))
+
+  p <- ggtree::ggtree(tree, layout = "rectangular", linewidth = 0.65) %<+% annotations
+  tips <- p$data %>% filter(isTip) %>%
+    select(label, x, y) %>% left_join(annotations, by = "label")
+  tree_span <- max(p$data$x, na.rm = TRUE)
+  # A positive layout span also permits entirely zero-length trees.
+  span <- if (is.finite(tree_span) && tree_span > 0) tree_span else 1
+  scale_width <- nice_scale_width(tree_span)
+  # Reserve approximately one quarter of the panel for the tree.
+  columns <- c(label = 1.06, Fecha = 1.38, Muestra = 1.79,
+               Region = 2.22, Institucion = 2.65, MLST = 3.61,
+               Carbapenemasas = 3.89) * span
+  headers <- c("Aislado", "Fecha", "Muestra", "Región", "Institución",
+               "MLST", "Carbapenemasas de interés")
+  tips <- tips %>% mutate(Institucion = str_wrap(Institucion, width = 30),
+                         Muestra = str_wrap(Muestra, width = 14),
+                         Region = str_wrap(Region, width = 15),
+                         Carbapenemasas = str_wrap(Carbapenemasas, width = 25))
+  p <- p + geom_segment(data = tips,
+    aes(x = x, xend = 4.68 * span, y = y, yend = y),
+    color = "grey85", linewidth = 0.22, linetype = "dotted",
+    inherit.aes = FALSE) +
+    ggtree::geom_tippoint(aes(fill = Facility_Color), shape = 21,
+                         color = "black", stroke = 0.35, size = 3,
+                         show.legend = FALSE)
+  for (j in seq_along(columns)) {
+    field <- names(columns)[j]
+    text_data <- tips %>% mutate(display_text = .data[[field]])
+    p <- p + geom_label(data = text_data, aes(y = y, label = display_text),
+      x = columns[j], hjust = 0, size = 3.2, lineheight = 0.95,
+      fill = "white", color = "black", label.size = 0,
+      label.padding = grid::unit(0.04, "lines"),
+      fontface = if (field == "label") "bold" else if (field == "Carbapenemasas") "italic" else "plain",
+      inherit.aes = FALSE, show.legend = FALSE) +
+      annotate("text", x = columns[j], y = max(tips$y) + 1.2,
+               label = headers[j], hjust = 0, size = 3.4, fontface = "bold")
+  }
+  if (is.finite(scale_width)) {
+    p <- p + annotate("segment", x = 0, xend = scale_width, y = 0, yend = 0,
+               linewidth = 0.65) +
+      annotate("text", x = scale_width / 2, y = -0.55,
+               label = format(scale_width, scientific = FALSE, trim = TRUE), size = 3.1)
+  }
+  n_isolates <- sum(annotations$label != "Reference")
+  n_facilities <- n_distinct(annotations$Facility_Color[
+    !annotations$Facility_Color %in% c("Referencia", "Desconocido")])
+  p + scale_fill_manual(values = report_facility_colors, guide = "none") +
+    scale_x_continuous(limits = c(0, 4.68 * span), expand = expansion(mult = c(.02, 0))) +
+    scale_y_continuous(expand = expansion(add = c(1.5, 1))) +
+    labs(title = bquote(italic(.(str_replace_all(organism, "_", " "))) ~ .(cluster_name)),
+         subtitle = paste0("Filogenia de SNPs filtrados por recombinación | N = ",
+                           n_isolates, " aislamientos | ", n_facilities, " instituciones"),
+         caption = if (is.finite(scale_width)) "Escala: sustituciones por sitio" else "Todas las ramas tienen longitud cero; no se presenta escala.") +
+    ggtree::theme_tree2(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", size = 17, hjust = .5),
+          plot.subtitle = element_text(size = 11, hjust = .5),
+          plot.caption = element_text(size = 9, hjust = 0),
+          axis.title.x = element_blank(), axis.text.x = element_blank(),
+          axis.ticks.x = element_blank(), axis.line.x = element_blank(),
+          legend.position = "none", plot.margin = margin(12, 25, 12, 12))
+}
+```
+
+```{r}
+#| label: fig-gubbins-trees
+#| results: asis
+#| echo: false
+
+# ============================================================
+# Discover available Gubbins phylogenies
+# ============================================================
+
+tree_clusters <- poodle_trees %>%
+  filter(
+    !map_lgl(tree, is.null)
+  ) %>%
+  arrange(cluster)
+
+
+# ============================================================
+# Start Quarto tabset
+# ============================================================
+
+cat("::: {.panel-tabset}\n\n")
+
+
+# ============================================================
+# Generate one tab per cluster
+# ============================================================
+
+if (nrow(tree_clusters) == 0) {
+  cat("No hay filogenias de Gubbins disponibles.\n\n")
+}
+
+for (i in seq_len(nrow(tree_clusters))) {
+  
+  cluster_name <- tree_clusters$cluster[i]
+  
+  cluster_tree <- tree_clusters$tree[[i]]
+  
+  
+  # ----------------------------------------------------------
+  # Determine figure height automatically
+  #
+  # Larger clusters receive more vertical space.
+  # ----------------------------------------------------------
+  
+  n_tips <- length(
+    cluster_tree$tip.label
+  )
+  
+  fig_height <- max(
+    3.5,
+    2.0 + n_tips * 0.40
+  )
+  
+  
+  # ----------------------------------------------------------
+  # Generate phylogeny
+  # ----------------------------------------------------------
+  
+  p <- plot_gubbins_tree(
+    cluster_name
+  )
+  
+  
+  # ----------------------------------------------------------
+  # Create output directory for generated tree figures
+  # ----------------------------------------------------------
+  
+  fig_dir <- "HAI_AR_report_files/figure-html"
+  
+  dir.create(
+    fig_dir,
+    recursive = TRUE,
+    showWarnings = FALSE
+  )
+  
+  
+  # ----------------------------------------------------------
+  # Figure filename
+  # ----------------------------------------------------------
+  
+  fig_file <- file.path(
+    fig_dir,
+    paste0(
+      "gubbins-tree-",
+      cluster_name,
+      ".svg"
+    )
+  )
+  
+  
+  # ----------------------------------------------------------
+  # Save phylogeny
+  # ----------------------------------------------------------
+  
+  ggplot2::ggsave(
+    filename = fig_file,
+    plot = p,
+    device = svglite::svglite,
+    width = 18,
+    height = fig_height,
+    units = "in",
+    bg = "white"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # Generate cluster tab
+  # ----------------------------------------------------------
+  
+  cat(
+    "#### ",
+    cluster_name,
+    "\n\n",
+    sep = ""
+  )
+  
+  
+  # ----------------------------------------------------------
+  # Insert tree figure into this tab
+  # ----------------------------------------------------------
+  
+  cat(
+    "![](",
+    fig_file,
+    "){width=100%}\n\n",
+    sep = ""
+  )
+}
+
+
+# ============================================================
+# Close Quarto tabset
+# ============================================================
+
+cat(":::\n")
+```
+
+## Referencias
+
+[fastp](https://github.com/opengene/fastp)
+
+[Shovill](https://github.com/tseemann/shovill)
+
+[PHoeNIx](https://github.com/CDCgov/phoenix)
+
+[CorGE](https://github.com/MDHHS-Bioinformatics/corge)+
+
+[PoODLE](https://github.com/MDHHS-Bioinformatics/poodle)
+
+[Snippy](https://github.com/tseemann/snippy)
+
+[Gubbins](https://github.com/nickjcroucher/gubbins)
+
+[SNP-sites](https://github.com/sanger-pathogens/snp-sites)
+
+[snp-dists](https://github.com/tseemann/snp-dists)
+
+[IQ-TREE 2](https://github.com/iqtree/iqtree2)
+
+[Panaroo](https://github.com/gtonkinhill/panaroo)
+
+[MashTree](https://github.com/lskatz/mashtree)
+
+
+## Guía para la interpretación del reporte
+
+Esta sección resume conceptos utilizados en el reporte y su interpretación dentro de una investigación epidemiológica. El análisis genómico permite identificar relaciones entre aislamientos y priorizar posibles enlaces epidemiológicos para investigación; sin embargo, los resultados genómicos deben interpretarse junto con la información epidemiológica disponible.
+
+### ¿Qué significa que dos aislamientos estén genómicamente relacionados?
+
+Significa que sus genomas presentan un alto grado de similitud de acuerdo con el método de comparación utilizado. Una mayor similitud genómica puede ser consistente con una relación epidemiológica, pero **no demuestra por sí sola que ocurrió transmisión directa entre dos pacientes**.
+
+La interpretación debe considerar además factores como las fechas de colección, hospitalizaciones, instituciones, unidades de cuidado, traslados, procedimientos y otras posibles exposiciones compartidas.
+
+### ¿Qué es MLST y qué significa el tipo de secuencia (ST)?
+
+**MLST (*Multilocus Sequence Typing*)** es un método de tipificación molecular que clasifica los aislamientos utilizando las secuencias de un pequeño conjunto de genes conservados de la bacteria. La combinación de alelos identificada en estos genes determina un **tipo de secuencia o ST (*Sequence Type*)**.
+
+En este reporte, **PHoeNIx** determina el MLST de cada aislamiento y reporta su ST cuando puede ser asignado. Los aislamientos que comparten un mismo ST pertenecen al mismo linaje definido por este esquema de tipificación y pueden compartir características genéticas generales.
+
+Sin embargo, el MLST evalúa solamente un número limitado de genes y, por lo tanto, **no proporciona suficiente resolución para determinar por sí solo cuán estrechamente relacionados están dos aislamientos dentro de una investigación epidemiológica**. Dos aislamientos pueden compartir el mismo ST y aun así presentar diferencias importantes cuando se compara una proporción mayor de sus genomas.
+
+### ¿Qué es cgMLST y cómo se diferencia de MLST?
+
+**cgMLST (*core genome Multilocus Sequence Typing*)** utiliza el mismo concepto general de comparar alelos, pero extiende el análisis a un número mucho mayor de genes conservados que forman parte del **genoma central (*core genome*)** de la especie.
+
+Esto proporciona una resolución considerablemente mayor que el MLST tradicional. En lugar de utilizar el ST como la principal medida de relación entre aislamientos, cgMLST permite evaluar **cuántos alelos difieren entre sus perfiles genómicos**.
+
+En este reporte, **CorGE+** utiliza cgMLST para establecer el contexto genómico de los aislamientos e identificar grupos que ameritan investigación adicional. Estas diferencias alélicas son utilizadas para generar los agrupamientos jerárquicos **HC15 y HC20** descritos en la siguiente sección.
+
+Por lo tanto, ambos análisis aportan información a diferentes niveles:
+
+**MLST / ST → identifica el linaje general del aislamiento**
+
+**cgMLST / HC → evalúa relaciones genómicas con mayor resolución dentro de la población analizada**
+
+Compartir un mismo ST puede ser informativo para establecer un contexto molecular general, pero **no implica necesariamente que los aislamientos pertenezcan al mismo conglomerado genómico ni que exista un enlace epidemiológico entre ellos**.
+
+### ¿Qué significan HC15 y HC20?
+
+Los grupos HC (Hierarchical Clustering) representan agrupamientos de aislamientos definidos a partir de las diferencias alélicas observadas mediante cgMLST. El número que acompaña a HC indica el umbral de distancia alélica utilizado para establecer el agrupamiento.
+
+Por ejemplo, HC15 utiliza un umbral de 15 diferencias alélicas, mientras que HC20 utiliza un umbral de 20 diferencias alélicas. Al aumentar el umbral se permite una mayor diversidad genética dentro del agrupamiento; por esta razón, un grupo observado en HC15 puede mantenerse igual o incorporarse a un grupo más amplio cuando se evalúa a HC20.
+
+En este reporte, HC15 y HC20 se utilizan de manera complementaria para establecer el contexto genómico de los aislamientos e identificar conglomerados que ameriten una investigación de mayor resolución mediante SNPs.
+
+**Pertenecer al mismo grupo HC no significa necesariamente que los aislamientos formen parte de una cadena de transmisión directa.** Por esta razón, los conglomerados de interés son evaluados posteriormente mediante análisis de SNPs de mayor resolución.
+
+### ¿Por qué se realiza un análisis de SNPs después de cgMLST?
+
+cgMLST permite identificar el contexto genómico y los conglomerados que ameritan investigación. Una vez identificado un conglomerado de interés, el análisis de **SNPs (*Single Nucleotide Polymorphisms*)** permite comparar sus aislamientos con mayor resolución.
+
+En términos generales, mientras menor sea el número de diferencias de SNPs entre dos aislamientos, mayor es su similitud genómica.
+
+Por esta razón, el flujo utilizado en este reporte puede conceptualizarse como:
+
+**cgMLST → identificación del conglomerado → análisis de SNPs → integración con epidemiología**
+
+### ¿Qué significa una distancia de 0 SNPs?
+
+Una distancia de **0 SNPs** significa que no se identificaron diferencias de SNPs entre los dos aislamientos bajo las condiciones y metodología utilizadas en ese análisis.
+
+Esto indica una similitud genómica muy alta, pero **no significa necesariamente que un paciente transmitió el organismo directamente al otro**. Diferentes escenarios epidemiológicos pueden producir aislamientos genómicamente indistinguibles, incluyendo una fuente común, transmisión indirecta, circulación dentro de una institución o red de cuidado, o eventos de transmisión no observados.
+
+Por lo tanto, un resultado de 0 SNPs representa una señal particularmente relevante para investigación epidemiológica, no una conclusión independiente sobre la ruta de transmisión.
+
+### ¿Existe un número de SNPs que confirme transmisión?
+
+No debe interpretarse un número específico de SNPs, de manera aislada, como evidencia definitiva de transmisión.
+
+La diversidad observada puede depender del organismo, la población analizada, el intervalo de tiempo, la calidad de los datos, la región del genoma evaluada y la metodología utilizada.
+
+En este reporte, las distancias de SNPs se utilizan para evaluar el **grado de proximidad genómica** entre aislamientos y para ayudar a priorizar relaciones que deben examinarse utilizando información epidemiológica.
+
+### ¿Por qué se filtra la recombinación?
+
+Las bacterias pueden adquirir segmentos de ADN mediante procesos de recombinación. Estas regiones pueden introducir múltiples diferencias genéticas que no necesariamente reflejan la acumulación gradual de mutaciones dentro de una cadena de transmisión.
+
+**Gubbins** identifica regiones potencialmente afectadas por recombinación para permitir una comparación filogenética basada principalmente en variación genómica no atribuida a estos eventos.
+
+Las matrices de SNPs y las filogenias presentadas para los conglomerados analizados mediante PoODLE se interpretan dentro de este contexto.
+
+### ¿Cómo se interpreta la matriz de distancias de SNPs?
+
+Cada celda representa el número de diferencias de SNPs identificadas entre dos aislamientos.
+
+Los valores más bajos representan mayor similitud genómica, mientras que valores progresivamente mayores indican mayor diferenciación genética.
+
+La matriz permite identificar rápidamente pares o grupos de aislamientos que ameritan ser comparados con información epidemiológica como fecha, institución, municipio y posibles exposiciones compartidas.
+
+### ¿Cómo se interpreta el árbol filogenético?
+
+El árbol representa las relaciones genéticas entre los aislamientos incluidos en un conglomerado.
+
+Aislamientos que comparten ramas más recientes presentan una relación evolutiva más cercana dentro del conjunto analizado. Sin embargo, **la posición de dos aislamientos cercanos en el árbol no establece por sí sola quién transmitió a quién ni la dirección de una posible transmisión**.
+
+En este reporte, la filogenia se presenta junto con la fecha de colección, municipio e institución para facilitar la identificación visual de patrones que puedan ser epidemiológicamente relevantes.
+
+### ¿Qué significa la escala del árbol?
+
+La longitud de las ramas representa **cambio genético estimado en sustituciones por sitio**. Por lo tanto, la escala del árbol no debe interpretarse directamente como un número de SNPs.
+
+Para conocer el número de diferencias de SNPs entre dos aislamientos específicos, debe consultarse la **matriz de distancias de SNPs** correspondiente al conglomerado.
+
+### ¿Qué papel tiene la información epidemiológica?
+
+La epidemiología proporciona el contexto necesario para determinar si una relación genómica tiene una explicación epidemiológica plausible.
+
+Por ejemplo, después de identificar dos aislamientos altamente similares, pueden evaluarse preguntas como:
+
+-   ¿Los pacientes estuvieron hospitalizados durante periodos que se solapan?
+-   ¿Estuvieron en la misma institución o unidad?
+-   ¿Hubo traslado entre instituciones?
+-   ¿Compartieron procedimientos, equipos, personal o servicios?
+-   ¿Existe una exposición o fuente común?
+-   ¿La relación temporal es compatible con el evento investigado?
+
+La ausencia de una conexión evidente inicialmente tampoco excluye una relación epidemiológica y puede indicar la necesidad de ampliar la investigación.
+
+### ¿Cuál es entonces el propósito principal del análisis genómico?
+
+El objetivo no es utilizar la genómica de forma aislada para declarar que ocurrió transmisión. Su utilidad dentro de la vigilancia HAI/AR es **reducir el espacio de investigación y generar hipótesis epidemiológicas más específicas**.
+
+En términos prácticos:
+
+**PHoeNIx caracteriza el aislamiento → CorGE+ identifica el contexto genómico y los conglomerados → PoODLE examina esos conglomerados con mayor resolución → epidemiología evalúa si las relaciones genómicas tienen una explicación epidemiológica plausible.**
+
+La interpretación final surge de la **integración de evidencia genómica y epidemiológica**, no de una única distancia genética, agrupamiento o árbol filogenético.
+
+### ¿Tiene preguntas sobre los resultados o su interpretación?
+
+Para cualquier duda, pregunta o solicitud de aclaración relacionada con los resultados, visualizaciones o interpretación de este reporte, favor de comunicarse con:
+
+**Edwin Navarro Monserrat, PhD** Laboratorio de Genómica – Instituto de Laboratorios de Salud Pública (ILSP) **Correo electrónico:** [enavarro.monerrat\@salud.pr.gov](mailto:enavarro.monerrat@salud.pr.gov)
+
+::: {.callout-note title="Uso e interpretación de los resultados"}
+Los resultados presentados en este reporte se generan con fines de **vigilancia epidemiológica y de salud pública** y no están destinados al diagnóstico clínico ni a orientar de manera independiente el manejo de pacientes. Su propósito principal es apoyar la identificación y evaluación de posibles **enlaces epidemiológicos entre aislamientos dentro de un contexto genómico**. La proximidad genómica observada entre aislamientos debe interpretarse en conjunto con la información epidemiológica disponible y, por sí sola, **no demuestra transmisión directa** entre pacientes, instituciones o eventos.
+
+Si se utiliza, reproduce o adapta algún gráfico, visualización, resultado o interpretación derivada de este reporte en presentaciones, informes, publicaciones u otros materiales, se solicita reconocer y citar apropiadamente al **autor y/o al Laboratorio de Genómica – Instituto de Laboratorios de Salud Pública (ILSP)** como fuente del análisis.
+:::
