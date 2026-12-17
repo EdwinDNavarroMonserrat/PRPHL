@@ -1,0 +1,408 @@
+---
+title: "Reporte mensual de resultados genómicos para el programa de Infecciones Asociadas al Cuidado de la Salud y Resistencia Antimicrobiana (HAI/AR)"
+author: "Edwin D. Navarro Monserrat, PhD"
+format:
+  html:
+    toc: true
+    toc-title: "![](logo_dept_salud.png){height=100px}"
+    toc-location: left
+    number-sections: true
+    embed-resources: true
+    page-layout: full
+
+  pdf:
+    toc: true
+    number-sections: true
+
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(tidyverse)
+library(knitr)
+library(ggthemes)
+
+root <- "/home/edwin/Analisis_bioinformaticos/HAI_AR_CPO"
+
+master <- read_csv(
+  file.path(root, "HAI_AR_genomic_surveillance_master.csv"),
+  show_col_types = FALSE
+)
+
+hai_list <- read_csv(
+  file.path(root, "hai_list.csv"),
+  show_col_types = FALSE
+)
+
+# Reporting period
+report_start <- as.Date("2026-10-01")
+report_end <- as.Date("2026-11-01")
+
+master <- master |>
+  mutate(corge_report_date = as.Date(corge_report_date))
+```
+
+## Introducción
+
+El **Reporte Mensual de Resultados Genómicos para el Programa de Infecciones Asociadas al Cuidado de la Salud y Resistencia Antimicrobiana (HAI/AR)** presenta los principales hallazgos de la vigilancia genómica realizada por el Instituto de Laboratorios de Salud Pública (ILSP) de Puerto Rico.
+
+Mediante la secuenciación del genoma completo (WGS), se caracterizan microorganismos de importancia epidemiológica, se identifican genes asociados con la resistencia a los antimicrobianos y se evalúan posibles relaciones genómicas entre aislamientos.
+
+Este informe resume la distribución acumulada de microorganismos, los tipos de secuencia (MLST) y los genes de carbapenemasas identificados, además de los agrupamientos genómicos HC15 reportados durante el mes. Su propósito es apoyar la vigilancia epidemiológica y facilitar la identificación de hallazgos que ameriten investigación adicional.
+
+Los agrupamientos genómicos deben interpretarse junto con la información epidemiológica disponible, ya que la similitud genética no confirma por sí sola la transmisión entre pacientes.
+
+Este reporte resume los resultados totales y los resultados para el mes de **Noviembre 2026.**
+
+## Resumen de la vigilancia genómica
+
+Esta sección presenta los principales indicadores de la vigilancia genómica del Programa HAI/AR, incluyendo los aislamientos secuenciados en el ILSP, los resultados de caracterización genómica, la detección de genes de carbapenemasas y las asignaciones a agrupamientos genómicos HC15 reportadas durante el mes.
+
+```{r}
+#| label: resumen-indicadores
+#| echo: false
+
+# Isolates sequenced at ILSP
+n_secuenciados <- hai_list |>
+  filter(sequenced_by == "PR PHL") |>
+  nrow()
+
+# Isolates with genomic characterization results
+n_caracterizados <- nrow(master)
+
+# Isolates with priority carbapenemase genes
+n_carbapenemasas <- master |>
+  filter(priority_carbapenemase_detected %in% TRUE) |>
+  nrow()
+
+# Cumulative isolates with HC15 assignments
+n_hc15_acumulado <- master |>
+  filter(
+    organism %in% c(
+      "Acinetobacter_baumannii",
+      "Klebsiella_pneumoniae"
+    ),
+    !is.na(corge_hc15)
+  ) |>
+  nrow()
+
+# Isolates with HC15 assignments reported during the month
+n_hc15 <- master |>
+  filter(
+    organism %in% c(
+      "Acinetobacter_baumannii",
+      "Klebsiella_pneumoniae"
+    ),
+    !is.na(corge_hc15),
+    corge_report_date >= report_start,
+    corge_report_date < report_end
+  ) |>
+  nrow()
+
+# Summary table
+indicadores <- tibble(
+  Indicador = c(
+    "Aislamientos secuenciados en el ILSP (acumulado)",
+    "Aislamientos caracterizados genómicamente (acumulado)",
+    "Aislamientos con genes de carbapenemasas (acumulado)",
+    "Aislamientos con asignaciones HC15 (acumulado)",
+    "Aislamientos con asignaciones HC15 reportadas durante el mes"
+  ),
+  Total = c(
+    n_secuenciados,
+    n_caracterizados,
+    n_carbapenemasas,
+    n_hc15_acumulado,
+    n_hc15
+  )
+)
+
+kable(
+  indicadores,
+  col.names = c("Indicador", "Total"),
+  align = c("l", "r")
+)
+```
+
+## Distribución de microorganismos identificados
+
+La caracterización genómica permite identificar los microorganismos bacterianos incluidos en la vigilancia del Programa HAI/AR. Esta sección presenta la distribución acumulada de las especies identificadas mediante secuenciación del genoma completo (WGS), con el propósito de describir los microorganismos más frecuentemente representados en los análisis realizados.
+
+Los resultados corresponden a los aislamientos con información genómica disponible al momento de elaborar el informe.
+
+```{r}
+#| label: distribucion-organismos
+#| echo: false
+
+# Count isolates by organism
+organismos <- master |>
+  count(organism, name = "aislamientos", sort = TRUE) |>
+  mutate(
+    porcentaje = round(100 * aislamientos / sum(aislamientos), 1),
+    organismo = str_replace_all(organism, "_", " ")
+  )
+
+# Plot organism distribution
+ggplot(
+  organismos,
+  aes(
+    x = reorder(organismo, aislamientos),
+    y = aislamientos
+  )
+) +
+  geom_col(fill = "#2878A8", width = 0.7, color = "black") +
+  coord_flip() +
+  labs(
+    title = "Distribución acumulada de microorganismos",
+    x = NULL,
+    y = "Número de aislamientos"
+  ) +
+  theme_clean(base_size = 12)
+
+```
+
+## Distribución de genes de carbapenemasas por microorganismo
+
+```{r}
+#| label: tabla-carbapenemasas
+#| echo: false
+
+# Count priority carbapenemase genes by organism
+# Total isolates by organism
+total_organismos <- master |>
+  count(organism, name = "total_aislamientos")
+
+# Count priority carbapenemase genes by organism
+tabla_carbapenemasas <- master |>
+  filter(
+    !is.na(priority_carbapenemases),
+    priority_carbapenemases != ""
+  ) |>
+  separate_rows(
+    priority_carbapenemases,
+    sep = ",\\s*"
+  ) |>
+  count(
+    organism,
+    priority_carbapenemases,
+    name = "aislamientos"
+  ) |>
+  left_join(total_organismos, by = "organism") |>
+  mutate(
+    porcentaje = round(
+      100 * aislamientos / total_aislamientos,
+      1
+    ),
+    organismo = str_replace_all(organism, "_", " ")
+  ) |>
+  select(
+    organismo,
+    gen = priority_carbapenemases,
+    aislamientos,
+    porcentaje
+  ) |>
+  arrange(organismo, desc(aislamientos))
+
+knitr::kable(
+  tabla_carbapenemasas,
+  col.names = c(
+    "Microorganismo",
+    "Gen de carbapenemasa",
+    "Aislamientos",
+    "Porcentaje (%)"
+  ),
+  align = c("l", "l", "r", "r")
+)
+```
+
+::: callout-note
+Los porcentajes representan la proporción de aislamientos de cada microorganismo en los que se identificó el gen de carbapenemasa indicado. Un mismo aislamiento puede presentar múltiples genes de carbapenemasas.
+:::
+
+## Tipos de secuencia (MLST)
+
+La tipificación por multilocus sequence typing (MLST) permite clasificar los aislamientos en tipos de secuencia (ST) según sus perfiles alélicos. Esta sección presenta la distribución acumulada de los ST identificados en los análisis genómicos del Programa HAI/AR.
+
+Los conteos y porcentajes describen los aislamientos incluidos en el conjunto de datos y no deben interpretarse, por sí solos, como evidencia de transmisión o de un brote.
+
+```{r}
+#| label: tabla-mlst
+#| echo: false
+
+# Total isolates with an assigned MLST per organism
+totales_mlst <- master |>
+  filter(!is.na(mlst), mlst != "") |>
+  count(organism, name = "total_aislamientos_mlst")
+
+# Count isolates by organism and MLST
+tabla_mlst <- master |>
+  filter(!is.na(mlst), mlst != "") |>
+  count(organism, mlst, name = "aislamientos") |>
+  left_join(totales_mlst, by = "organism") |>
+  mutate(
+    porcentaje = round(
+      100 * aislamientos / total_aislamientos_mlst,
+      1
+    ),
+    organismo = str_replace_all(organism, "_", " ")
+  ) |>
+  select(
+    organismo,
+    ST = mlst,
+    aislamientos,
+    porcentaje
+  ) |>
+  arrange(organismo, desc(aislamientos), ST)
+
+knitr::kable(
+  tabla_mlst,
+  col.names = c(
+    "Microorganismo",
+    "Tipo de secuencia (ST)",
+    "Aislamientos",
+    "Porcentaje (%)"
+  ),
+  align = c("l", "l", "r", "r")
+)
+```
+
+::: callout-note
+Los porcentajes se calculan utilizando como denominador los aislamientos de cada microorganismo con un tipo de secuencia (ST) asignado.
+
+El MLST convencional utiliza un conjunto reducido de genes (generalmente siete u ocho) para clasificar los aislamientos. Aunque ofrece una resolución genómica menor que el MLST del genoma central (*cgMLST*), continúa siendo útil para identificar linajes bacterianos y describir su distribución epidemiológica.
+
+La identificación de un mismo ST en varios aislamientos no confirma, por sí sola, una relación de transmisión.
+:::
+
+## Agrupamientos genómicos HC15
+
+El análisis de agrupamientos genómicos mediante CorGE+ permite identificar aislamientos que presentan similitud genética dentro de grupos definidos mediante el esquema HC15. Esta metodología ofrece una resolución mayor que el MLST convencional y contribuye a identificar relaciones genómicas que podrían ameritar evaluación epidemiológica adicional.
+
+Esta sección presenta los agrupamientos HC15 reportados durante el período del informe para Acinetobacter baumannii y Klebsiella pneumoniae.
+
+Los resultados corresponden a la fecha de análisis registrada en CorGE+ y no necesariamente a la fecha de recolección o secuenciación de los aislamientos.
+
+### Distribución de aislamientos por grupo HC15
+
+```{r}
+#| label: tabla-hc15-completa
+#| echo: false
+
+# 1. All isolates with HC15 assignments
+hc15_acumulado <- master |>
+  filter(
+    !is.na(corge_hc15),
+    corge_hc15 != ""
+  )
+
+# 2. HC15 assignments reported during the month
+hc15_mensual <- hc15_acumulado |>
+  filter(
+    corge_report_date >= report_start,
+    corge_report_date < report_end
+  )
+
+# 3. Cumulative counts by HC15 group
+hc15_grupos_acumulado <- hc15_acumulado |>
+  group_by(organism, corge_hc15) |>
+  summarise(
+    aislamientos_acumulados = n_distinct(sample),
+    .groups = "drop"
+  )
+
+# 4. Monthly counts by HC15 group
+hc15_grupos_mensual <- hc15_mensual |>
+  group_by(organism, corge_hc15) |>
+  summarise(
+    aislamientos_mes = n_distinct(sample),
+    .groups = "drop"
+  )
+
+# 5. Combine cumulative and monthly results
+tabla_hc15_completa <- hc15_grupos_acumulado |>
+  left_join(
+    hc15_grupos_mensual,
+    by = c("organism", "corge_hc15")
+  ) |>
+  mutate(
+    aislamientos_mes = replace_na(aislamientos_mes, 0L),
+    organismo = str_replace_all(organism, "_", " ")
+  ) |>
+  select(
+    organismo,
+    grupo_hc15 = corge_hc15,
+    aislamientos_acumulados,
+    aislamientos_mes
+  ) |>
+  arrange(
+    organismo,
+    desc(aislamientos_mes),
+    desc(aislamientos_acumulados)
+  )
+
+# 6. Display table
+knitr::kable(
+  tabla_hc15_completa,
+  col.names = c(
+    "Microorganismo",
+    "Grupo HC15",
+    "Aislamientos acumulados",
+    "Aislamientos del mes"
+  ),
+  align = c("l", "l", "r", "r")
+)
+```
+
+::: callout-note
+Los análisis HC15 se presentan exclusivamente para *Acinetobacter baumannii* y *Klebsiella pneumoniae*.
+
+Los resultados acumulados incluyen todos los aislamientos con asignaciones HC15 disponibles en el conjunto de datos. Los resultados mensuales corresponden a los aislamientos cuyos análisis de CorGE+ tienen una fecha registrada dentro del período del informe.
+
+La fecha de análisis no necesariamente corresponde a la fecha de recolección del aislamiento ni a su primera incorporación al grupo HC15.
+
+La asignación de varios aislamientos a un mismo grupo HC15 indica similitud genómica, pero no confirma por sí sola la transmisión entre pacientes.
+:::
+
+## Hallazgos de interés epidemiológico
+
+Recomiendo ver los reportes individuales para *A. baumannii* y *K. pneumoniae*, ya que para ambos se han identificado aislados adicionales a clusteres ya establecidos. Estos no se reflejan en el reporte mensual porque no son aislados que se están procesando de manera retrospectiva en el Laboratorio de Bacteriología para luego ser secuenciados en el Laboratorio de Genómica.
+
+## Lista de contactos
+
+:::::: {layout-ncol="3"}
+::: {.card .bg-secondary .text-white style="padding: 1.5rem; box-shadow: 0 4px 6px rgba(0,0,0,0.1); border: none;"}
+**Rosa I. Cuevas BS, MT**
+
+Supervisora II - Laboratorio de Bacteriología
+
+<i class="bi bi-envelope-fill"></i> [ricuevas\@salud.pr.gov](mailto:ricuevas@salud.pr.gov)
+
+<i class="bi bi-telephone-fill"></i> 787-765 2929 x 3745
+:::
+
+::: {.card .bg-secondary .text-white style="padding: 1.5rem; box-shadow: 0 4px 6px rgba(0,0,0,0.1); border: none;"}
+**Yellive Soriano BS, MLS**
+
+Supervisora I - Área de Genómica
+
+<i class="bi bi-envelope-fill"></i> [yellive.soriano\@salud.pr.gov](mailto:yellive.soriano@salud.pr.gov)
+
+<i class="bi bi-telephone-fill"></i> 787-765-2929 x 9915
+:::
+
+::: {.card .bg-secondary .text-white style="padding: 1.5rem; box-shadow: 0 4px 6px rgba(0,0,0,0.1); border: none;"}
+**Edwin Navarro PhD**
+
+Especialista en Bioinformática y Genómica
+
+<i class="bi bi-envelope-fill"></i> [enavarro.monserrat\@salud.pr.gov](mailto:enavarro.monserrat@salud.pr.gov)
+
+<i class="bi bi-telephone-fill"></i> 787-765-2929 x 9915
+:::
+::::::
