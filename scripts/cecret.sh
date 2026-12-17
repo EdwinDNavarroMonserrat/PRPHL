@@ -1,178 +1,141 @@
 #!/usr/bin/env bash
-# =====================================================================
+# ==============================================================================
 # Written by Edwin Daniel Navarro Monserrat
-# run_cecret_tk.sh — wrapper for StaPH-B Toolkit's Cecret workflow
 #
-# DEFAULT PRIMERS: ARTIC v5.3.2  (--primer_set ncov_V5.3.2)
-# DEFAULT REFERENCE GENOME (Wuhan-Hu-1, MN908947.3)
-#
-# Added defaults (documented in Cecret README):
-#   --aci true
-#   --relatedness true
-#   --msa nextclade
-# Usage:
-#   ./run_cecret_tk.sh paired      /path/to/reads_dir        /path/to/outdir [extra cecret args...]
-#   ./run_cecret_tk.sh single      /path/to/single_reads_dir /path/to/outdir [extra cecret args...]
-#   ./run_cecret_tk.sh ont         /path/to/ont_dir          /path/to/outdir [extra cecret args...]
-#   ./run_cecret_tk.sh fastas      /path/to/fastas_dir       /path/to/outdir [extra cecret args...]
-#   ./run_cecret_tk.sh multifastas /path/to/multifastas_dir  /path/to/outdir [extra cecret args...]
-#   ./run_cecret_tk.sh sheet       /path/to/SampleSheet.csv  /path/to/outdir [extra cecret args...]
-#
-# Examples:
-#   ./run_cecret_tk.sh paired ./reads ./cecret_out
-#   ./run_cecret_tk.sh paired ./reads ./cecret_out --minimum_depth 50
-#   ./run_cecret_tk.sh sheet  ./SampleSheet.csv ./cecret_out --relatedness true
-# =====================================================================
+# run_cecret_local.sh
+# Wrapper for UPHL-BioNGS Cecret using LOCAL Nextflow + Docker.
+# ==============================================================================
 
 set -euo pipefail
 
-# ---- Defaults you can edit ---------------------------------------------------
-PRIMER_SET="ncov_V5.3.2"
-REFERENCE_GENOME="/home/edwin/assets/UPHL-BioNGS/Cecret/genomes/MN908947.3.fasta"
-# -----------------------------------------------------------------------------
+PRIMER_SET="${PRIMER_SET:-ncov_V5.3.2}"
+CECRET_DIR="${CECRET_DIR:-/home/edwin/.nextflow/assets/UPHL-BioNGS/Cecret}"
+REFERENCE_GENOME="${REFERENCE_GENOME:-$CECRET_DIR/genomes/MN908947.3.fasta}"
 
-if [[ $# -lt 3 ]]; then
+export NXF_VER="${NXF_VER:-26.04.3}"
+export NXF_OFFLINE="${NXF_OFFLINE:-true}"
+PROFILE="${PROFILE:-docker}"
+
+if [[ $# -lt 4 ]]; then
   echo "Usage:"
-  echo "  $0 {paired|single|ont|fastas|multifastas|sheet} <INPUT_PATH> <OUTDIR> [extra cecret args...]"
+  echo "  $0 {wastewater|isolate} {paired|single|ont|fastas|multifastas|sheet} <INPUT_PATH> <OUTDIR> [extra args...]"
+  echo
+  echo "Examples:"
+  echo "  $0 wastewater paired ./reads ./cecret_out -resume"
+  echo "  $0 isolate paired ./reads ./cecret_out -resume"
+  echo "  PROFILE=apptainer $0 wastewater paired ./reads ./cecret_out -resume"
   exit 1
 fi
 
-MODE="$1"
-INPUT_PATH="$2"
-OUTDIR="$3"
-shift 3
-EXTRA_ARGS=("$@")   # passthrough to staphb-tk cecret
+ANALYSIS_TYPE="$1"
+MODE="$2"
+INPUT_PATH="$3"
+OUTDIR="$4"
+shift 4
+EXTRA_ARGS=("$@")
 
-# ---- Helpers ----------------------------------------------------------------
+# ---- Detect system resources -------------------------------------------------
+TOTAL_CPUS="$(nproc)"
+USE_CPUS=$((TOTAL_CPUS - 2))
+[[ "$USE_CPUS" -lt 2 ]] && USE_CPUS=2
+
+TOTAL_MEM_GB="$(free -g | awk '/^Mem:/{print $2}')"
+USE_MEM_GB=$((TOTAL_MEM_GB * 90 / 100))
+[[ "$USE_MEM_GB" -lt 4 ]] && USE_MEM_GB=4
+
+export NXF_DEFAULT_CPUS="${NXF_DEFAULT_CPUS:-$USE_CPUS}"
+export NXF_DEFAULT_MEMORY="${NXF_DEFAULT_MEMORY:-${USE_MEM_GB}.GB}"
+export NXF_EXECUTOR_QUEUE_SIZE="${NXF_EXECUTOR_QUEUE_SIZE:-100}"
+
 to_abs() {
-  if command -v realpath >/dev/null 2>&1; then
-    realpath "$1"
-  else
-    python3 - <<PY
-import os,sys
-print(os.path.abspath(sys.argv[1]))
-PY
-  fi
+  realpath "$1"
 }
+
 INPUT_PATH_ABS="$(to_abs "$INPUT_PATH")"
-OUTDIR_ABS="$(to_abs "$OUTDIR")"
+OUTDIR_ABS="$(mkdir -p "$OUTDIR" && to_abs "$OUTDIR")"
 REF_ABS="$(to_abs "$REFERENCE_GENOME")"
 
-# ---- Preflight checks --------------------------------------------------------
 if [[ "$MODE" == "sheet" ]]; then
   [[ -f "$INPUT_PATH_ABS" ]] || { echo "[ERROR] Sample sheet not found: $INPUT_PATH_ABS"; exit 2; }
 else
   [[ -d "$INPUT_PATH_ABS" ]] || { echo "[ERROR] Input directory not found: $INPUT_PATH_ABS"; exit 2; }
 fi
+
+[[ -d "$CECRET_DIR" ]] || { echo "[ERROR] Cecret directory not found: $CECRET_DIR"; exit 2; }
 [[ -f "$REF_ABS" ]] || { echo "[ERROR] Reference genome not found: $REF_ABS"; exit 2; }
-[[ -r "$REF_ABS" ]] || { echo "[ERROR] Reference genome not readable: $REF_ABS"; exit 2; }
-mkdir -p "$OUTDIR_ABS"
 
-# ---- Light Nextflow resource hints ------------------------------------------
-TOTAL_CPUS="$(nproc 2>/dev/null || echo 4)"
-USE_CPUS=$(( TOTAL_CPUS>2 ? TOTAL_CPUS-2 : 2 ))
-TOTAL_MEM_GB="$(free -g 2>/dev/null | awk '/^Mem:/{print $2}' || echo 8)"
-USE_MEM_GB=$(( TOTAL_MEM_GB*90/100 ))
-[[ $USE_MEM_GB -lt 4 ]] && USE_MEM_GB=4
-
-export NXF_DEFAULT_CPUS="$USE_CPUS"
-export NXF_DEFAULT_MEMORY="${USE_MEM_GB}.GB"
-
-echo "[INFO] NXF_DEFAULT_CPUS=$NXF_DEFAULT_CPUS"
-echo "[INFO] NXF_DEFAULT_MEMORY=$NXF_DEFAULT_MEMORY"
-echo "[INFO] OUTDIR=$OUTDIR_ABS"
-echo "[INFO] Primer scheme: $PRIMER_SET"
-echo "[INFO] Reference: $REF_ABS"
-
-# ---- Optional pairing sanity for 'paired' mode -------------------------------
-if [[ "$MODE" == "paired" ]]; then
-  if ! compgen -G "${INPUT_PATH_ABS}/*{_1,_R1}.f*q.gz" >/dev/null; then
-    echo "[WARN] Could not find typical R1 filenames in $INPUT_PATH_ABS (expected *_1.fastq.gz or *R1*.fastq.gz)."
+if [[ "$NXF_OFFLINE" == "true" ]]; then
+  if ! compgen -G "$HOME/.nextflow/plugins/nf-schema-*" >/dev/null; then
+    echo "[ERROR] NXF_OFFLINE=true but nf-schema plugin is not installed locally."
+    exit 2
   fi
 fi
 
-# ---- Dispatch to Cecret via staphb-tk ---------------------------------------
+if [[ "$PROFILE" == "docker" ]]; then
+  command -v docker >/dev/null 2>&1 || { echo "[ERROR] Docker not found but PROFILE=docker."; exit 2; }
+fi
+
 case "$MODE" in
-  paired)
-    echo "[INFO] Running Cecret with paired-end reads: $INPUT_PATH_ABS"
-    staphb-tk cecret \
-      --reads "$INPUT_PATH_ABS" \
-      --outdir "$OUTDIR_ABS" \
-      --primer_set "$PRIMER_SET" \
-      --reference_genome "$REF_ABS" \
-      --aci true \
-      --relatedness true \
-      --msa nextclade \
-      --iqtree true \
-      --heatcluster true \
-      --phytreeviz true \
-      "${EXTRA_ARGS[@]}" 
-    ;;
-  single)
-    echo "[INFO] Running Cecret with single-end reads: $INPUT_PATH_ABS"
-    staphb-tk cecret \
-      --single_reads "$INPUT_PATH_ABS" \
-      --outdir "$OUTDIR_ABS" \
-      --primer_set "$PRIMER_SET" \
-      --reference_genome "$REF_ABS" \
-      --aci true \
-      --relatedness true \
-      --msa nextclade \
-      "${EXTRA_ARGS[@]}"
-    ;;
-  ont)
-    echo "[INFO] Running Cecret with Nanopore reads: $INPUT_PATH_ABS"
-    staphb-tk cecret \
-      --nanopore "$INPUT_PATH_ABS" \
-      --outdir "$OUTDIR_ABS" \
-      --primer_set "$PRIMER_SET" \
-      --reference_genome "$REF_ABS" \
-      --aci true \
-      --relatedness true \
-      --msa nextclade \
-      "${EXTRA_ARGS[@]}"
-    ;;
-  fastas)
-    echo "[INFO] Running Cecret on FASTA directory: $INPUT_PATH_ABS"
-    staphb-tk cecret \
-      --fastas "$INPUT_PATH_ABS" \
-      --outdir "$OUTDIR_ABS" \
-      --primer_set "$PRIMER_SET" \
-      --reference_genome "$REF_ABS" \
-      --aci true \
-      --relatedness true \
-      --msa nextclade \
-      "${EXTRA_ARGS[@]}"
-    ;;
-  multifastas)
-    echo "[INFO] Running Cecret on MultiFASTA directory: $INPUT_PATH_ABS"
-    staphb-tk cecret \
-      --multifastas "$INPUT_PATH_ABS" \
-      --outdir "$OUTDIR_ABS" \
-      --primer_set "$PRIMER_SET" \
-      --reference_genome "$REF_ABS" \
-      --aci true \
-      --relatedness true \
-      --msa nextclade \
-      "${EXTRA_ARGS[@]}"
-    ;;
-  sheet)
-    echo "[INFO] Running Cecret with sample sheet: $INPUT_PATH_ABS"
-    staphb-tk cecret \
-      --sample_sheet "$INPUT_PATH_ABS" \
-      --outdir "$OUTDIR_ABS" \
-      --primer_set "$PRIMER_SET" \
-      --reference_genome "$REF_ABS" \
-      --aci true \
-      --relatedness true \
-      --msa nextclade \
-      "${EXTRA_ARGS[@]}"
-    ;;
+  paired)       INPUT_ARGS=(--reads "$INPUT_PATH_ABS") ;;
+  single)       INPUT_ARGS=(--single_reads "$INPUT_PATH_ABS") ;;
+  ont)          INPUT_ARGS=(--nanopore "$INPUT_PATH_ABS") ;;
+  fastas)       INPUT_ARGS=(--fastas "$INPUT_PATH_ABS") ;;
+  multifastas)  INPUT_ARGS=(--multifastas "$INPUT_PATH_ABS") ;;
+  sheet)        INPUT_ARGS=(--sample_sheet "$INPUT_PATH_ABS") ;;
   *)
     echo "[ERROR] MODE must be one of: paired | single | ont | fastas | multifastas | sheet"
     exit 3
     ;;
 esac
 
-echo "[INFO] Done. Results in: $OUTDIR_ABS"
+COMMON_ARGS=(
+  --outdir "$OUTDIR_ABS"
+  --primer_set "$PRIMER_SET"
+  --reference_genome "$REF_ABS"
+)
 
+case "$ANALYSIS_TYPE" in
+  wastewater)
+    ANALYSIS_ARGS=(
+      --relatedness false
+      --msa false
+      --iqtree false
+      --heatcluster false
+      --phytreeviz false
+    )
+    ;;
+  isolate)
+    ANALYSIS_ARGS=(
+      --relatedness true
+      --msa nextclade
+    )
+    ;;
+  *)
+    echo "[ERROR] ANALYSIS_TYPE must be one of: wastewater | isolate"
+    exit 4
+    ;;
+esac
+
+echo "[INFO] Analysis type          : $ANALYSIS_TYPE"
+echo "[INFO] Local Cecret dir       : $CECRET_DIR"
+echo "[INFO] Input                  : $INPUT_PATH_ABS"
+echo "[INFO] Output                 : $OUTDIR_ABS"
+echo "[INFO] Primer set             : $PRIMER_SET"
+echo "[INFO] Reference              : $REF_ABS"
+echo "[INFO] Nextflow version       : $NXF_VER"
+echo "[INFO] Offline mode           : $NXF_OFFLINE"
+echo "[INFO] Profile                : $PROFILE"
+echo "[INFO] Detected CPUs          : $TOTAL_CPUS"
+echo "[INFO] Assigned CPUs          : $NXF_DEFAULT_CPUS"
+echo "[INFO] Detected RAM           : ${TOTAL_MEM_GB} GB"
+echo "[INFO] Assigned RAM           : $NXF_DEFAULT_MEMORY"
+echo "[INFO] Queue size             : $NXF_EXECUTOR_QUEUE_SIZE"
+
+nextflow run "$CECRET_DIR" \
+  -profile "$PROFILE" \
+  "${INPUT_ARGS[@]}" \
+  "${COMMON_ARGS[@]}" \
+  "${ANALYSIS_ARGS[@]}" \
+  "${EXTRA_ARGS[@]}"
+
+echo "[INFO] Done. Results in: $OUTDIR_ABS"
